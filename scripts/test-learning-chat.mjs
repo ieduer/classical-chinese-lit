@@ -33,3 +33,44 @@ test('reply storage failure keeps full original bytes and does not repeat transp
 test('per-account per-poem parent survives next capture; another owner never inherits it',async()=>{
  const f=fixture(),a=f.api.capture(payload(),'s');await f.api.send(a,async()=>({reply:'r'}));const next=f.api.capture(payload(),'s2');assert.equal(next.answer.parentOperationId,a.answer.operationId);assert.equal(next.answer.revisesOperationId,undefined);f.service.scope='synthetic-owner-b';const other=f.api.capture(payload(),'s3');assert.equal(other.answer.parentOperationId,'');
 });
+
+test('publish one complete conversation per turn and finish the save before accepting another',async()=>{
+ const read=path=>fs.readFileSync(new URL('../'+path,import.meta.url),'utf8');
+ const js=read(read('index.html').match(/src="(js\/script\.[a-f0-9]{8}\.js)"/)[1]);
+ const extract=(a,b)=>js.slice(js.indexOf(a),js.indexOf(b,js.indexOf(a)));
+ const snapshots=[],requests=[],btn={disabled:false},input={value:'first',style:{},dispatchEvent(){},focus(){}};
+ let release;
+ const slow=new Promise(resolve=>{release=resolve});
+ const ctx=vm.createContext({
+  window:{location:{href:'about:blank'},BdfzLearningRecords:{scope:'synthetic'},
+   BdfzIdentity:{recordConversation:async data=>{snapshots.push(data);await slow}},
+   MfLearningChat:{
+    capture(p){requests.push(p);return {current:()=>true,answer:{operationId:'q'+requests.length}}},
+    async send(){return {visible:true,text:'reply'+requests.length,reply:{operationId:'a'+requests.length}}}
+   }},
+  aiConversation:[],currentPoemObject:{title:'test',order:1},aiConversationSessionKey:'demo-chat',
+  aiSendBtn:btn,aiInputElement:input,PROGRESS_SITE_KEY:'mf',currentSelection:'line',
+  Event,appendAIMessage(){return {remove(){}}},callAIWorker(){throw Error('no external calls')}
+ });
+ vm.runInContext(extract('function resetAiConversationSession(', 'function poemItemKey(')
+  +extract('async function handleAISend()', 'async function callAIWorker('),ctx);
+ const first=ctx.handleAISend();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(snapshots.map(x=>x.messages.length),[2]);
+ assert.equal(btn.disabled,true);
+ input.value='second';
+ await ctx.handleAISend();
+ assert.equal(requests.length,1);
+ release();await first;
+ assert.equal(btn.disabled,false);
+ await ctx.handleAISend();
+ assert.deepEqual(snapshots.map(x=>x.messages.length),[2,4]);
+ assert.equal(snapshots[1].sessionKey,'demo-chat');
+ assert.deepEqual(Array.from(snapshots[1].messages,x=>x.id),['q1','a1','q2','a2']);
+ assert.deepEqual(Array.from(snapshots[1].messages,x=>x.content),['first','reply1','second','reply2']);
+ assert.equal(requests[1].history[0].question,'选文：line\n提问：first');
+ assert.equal(requests[1].history[0].answer,'reply1');
+ ctx.window.BdfzLearningRecords.scope='other';
+ input.value='third';await ctx.handleAISend();
+ assert.equal(requests.length,2);
+});

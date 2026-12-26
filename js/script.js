@@ -65,7 +65,7 @@ function syncAiConversation(reason = 'update') {
     const scope = window.BdfzLearningRecords?.scope;
     if (!scope || aiConversation.some(message => message.captureScope !== scope)) return;
     if (!aiConversationSessionKey) resetAiConversationSession();
-    window.BdfzIdentity?.recordConversation?.({
+    return window.BdfzIdentity?.recordConversation?.({
         siteKey: PROGRESS_SITE_KEY,
         sessionKey: aiConversationSessionKey,
         title: (currentPoemObject?.title || '高考默写').slice(0, 80),
@@ -84,7 +84,7 @@ function syncAiConversation(reason = 'update') {
     }).catch(() => {});
 }
 
-function pushAiConversation(role, content, reason = 'update', operation = {}) {
+function pushAiConversation(role, content, operation = {}) {
     const normalizedRole = role === 'assistant' || role === 'system' ? role : 'user';
     const text = String(content || '').trim();
     if (!text) return;
@@ -92,7 +92,6 @@ function pushAiConversation(role, content, reason = 'update', operation = {}) {
     if (aiConversation.length > 80) {
         aiConversation = aiConversation.slice(-80);
     }
-    syncAiConversation(reason);
 }
 
 function poemItemKey(poem) {
@@ -815,6 +814,7 @@ function displayPoemContent(poem) {
     poemDisplayArea.style.display = 'block';
     if (readingScrollElement) readingScrollElement.scrollTop = 0;
     currentPoemObject = poem;
+    aiMessagesElement?.replaceChildren();
     updateImmersiveSequenceNavigation(poem);
     aiConversation = [];
     resetAiConversationSession();
@@ -947,6 +947,13 @@ function setupAIChatInterface() {
     });
 
     aiSendBtn.addEventListener('click', handleAISend);
+    document.getElementById('ai-reset-btn').onclick = () => {
+        if (aiSendBtn.disabled) return;
+        aiConversation = [];
+        resetAiConversationSession();
+        aiMessagesElement.replaceChildren();
+        currentSelection = '';
+    };
     aiInputElement.addEventListener('keypress', (event) => {
         if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
@@ -963,7 +970,19 @@ async function handleAISend() {
     if (!currentPoemObject) { appendAIMessage('请先选择一篇文章。', 'system error'); return; }
     if (!userQuery.trim()) userQuery = `解释一下这段文字：“${selectionToSend}”`;
     const poem = currentPoemObject;
-    const payload = { selectedText: selectionToSend, poemContext: poem, explicitQuery: userQuery };
+    const scope = window.BdfzLearningRecords?.scope || null;
+    if (aiConversation.some(item => item.captureScope !== scope)) {
+        appendAIMessage('学习账号已改变，请开启新对话。', 'system error'); return;
+    }
+    const history = [];
+    for (let i = 0; i < aiConversation.length; i += 2) {
+        const item = aiConversation[i];
+        history.push({question: item.question || item.content, answer: aiConversation[i+1].content});
+    }
+    if (history.length >= 6 || history.reduce((n,t)=>n+t.question.length+t.answer.length,0)>24000) {
+        appendAIMessage('对话过长，请开启新对话。','system error'); return;
+    }
+    const payload = { selectedText: selectionToSend, poemContext: poem, explicitQuery: userQuery, history };
     let capture;
     try { capture = window.MfLearningChat.capture(payload, aiConversationSessionKey); }
     catch (_) { appendAIMessage('学习记录尚未准备好，请稍后重试。', 'system error'); return; }
@@ -979,8 +998,11 @@ async function handleAISend() {
         if (result.text) {
             appendAIMessage(result.text, 'ai');
             // Preserve the legacy summary while the detailed immutable journal owns full history.
-            pushAiConversation('user', userQuery, 'user-message', capture.answer);
-            pushAiConversation('assistant', result.text, 'assistant-message', result.reply);
+            pushAiConversation('user', userQuery, capture.answer);
+            aiConversation.at(-1).question = selectionToSend ? '选文：' + selectionToSend + '\n提问：' + userQuery : userQuery;
+            pushAiConversation('assistant', result.text, result.reply);
+            // Both messages share a record key. A slower question-only write could erase the reply.
+            await syncAiConversation('assistant-message');
         } else appendAIMessage(result.error, 'system error');
     } catch (_) {
         if (capture.current() && currentPoemObject === poem) appendAIMessage('记录尚未保存完整，请使用「重试保存」。不会自动重新调用模型。', 'system error');
