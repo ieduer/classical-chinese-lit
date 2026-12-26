@@ -60,28 +60,133 @@ function resetAiConversationSession() {
     aiConversationSessionKey = window.BdfzIdentity?.createSessionKey?.(`${PROGRESS_SITE_KEY}-chat`) || `${PROGRESS_SITE_KEY}-chat-${Date.now().toString(36)}`;
 }
 
-function syncAiConversation(reason = 'update') {
+// The learning journal remains the source for submitted work. The account
+// conversation is a read-only starting point, never a queue of requests.
+let aiHistoryVersion = 0;
+let aiHistoryPaused = false;
+let aiDraftScope = null;
+let aiHistoryAuto = true;
+function aiNotice(text) {
+    const el = document.getElementById('ai-history-status');
+    if (el) el.textContent = text;
+}
+function maskAiHistory(hidden) {
+    aiHistoryPaused = hidden;
+    for (const el of [aiMessagesElement, aiInputElement]) {
+        if (!el) continue;
+        el.style.visibility = hidden ? 'hidden' : '';
+        el.inert = hidden;
+    }
+}
+function clearAiHistory(auto = false, clearInput = true) {
+    aiHistoryVersion++;
+    aiHistoryAuto = auto;
+    aiConversation = [];
+    resetAiConversationSession();
+    aiMessagesElement?.replaceChildren();
+    if (clearInput && aiInputElement) aiInputElement.value = '';
+    currentSelection = '';
+    aiDraftScope = null;
+    maskAiHistory(false);
+    aiNotice('');
+}
+async function aiOwner(scope) {
+    const id = window.BdfzIdentity;
+    if (!scope || !id?.api) return '';
+    const session = await id.api('/api/session', { signal: AbortSignal.timeout(8000) });
+    if (!session?.authenticated || !session.user?.slug) return '';
+    const current = await id.api('/api/learning-operations?context=1', { signal: AbortSignal.timeout(8000) });
+    return current?.scope === scope && window.BdfzLearningRecords?.scope === scope ? session.user.slug : '';
+}
+function poemHistory(records, poem, scope) {
+    const record = records.find(row => !row.readOnly && row.siteKey === PROGRESS_SITE_KEY && row.recordKind === 'conversation' &&
+        String(row.payload?.meta?.poemOrder) === String(poem.order) && row.title === poem.title.slice(0, 80));
+    if (!record) return [];
+    const { messages, meta } = record.payload;
+    const raw = meta.mfText;
+    if (!Array.isArray(messages) || !messages.length || messages.length % 2 || messages.length > 12 ||
+        (raw !== undefined && (!Array.isArray(raw) || raw.length !== messages.length))) throw Error('incomplete');
+    return messages.map((m, i) => {
+        const content = raw ? raw[i]?.content : m.content;
+        const question = raw?.[i]?.question;
+        if (m?.role !== (i % 2 ? 'assistant' : 'user') || typeof content !== 'string' || !content.trim() ||
+            (question != null && typeof question !== 'string')) throw Error('incomplete');
+        return {role:m.role, content, question, id:m.id, createdAt:m.createdAt, captureScope:scope};
+    });
+}
+async function restoreAiHistory(manual = false) {
+    const poem = currentPoemObject;
+    if (!poem || aiHistoryPaused || aiSendBtn.disabled || aiConversation.length || aiInputElement.value || currentSelection) {
+        if (manual) aiNotice('请先选择篇目，并在空白对话中恢复。不会覆盖草稿。');
+        return;
+    }
+    if (!manual && !aiHistoryAuto) return;
+    const version = ++aiHistoryVersion;
+    const current = () => version === aiHistoryVersion && currentPoemObject === poem && !aiHistoryPaused &&
+        !aiSendBtn.disabled && !aiConversation.length && !aiInputElement.value && !currentSelection;
+    try {
+        const service = window.BdfzLearningRecords;
+        await service?.prepare();
+        const scope = service?.scope;
+        const owner = await aiOwner(scope);
+        if (!current()) return;
+        if (!owner) { if (manual) aiNotice('请登录后恢复本篇问答。'); return; }
+        const data = await window.BdfzIdentity.api('/api/data-records?kind=conversation&site=mf&limit=40',
+            { signal: AbortSignal.timeout(10000) });
+        if (!current() || await aiOwner(scope) !== owner || !current()) return;
+        const rows = poemHistory(data.records, poem, scope);
+        if (!rows.length) { if (manual) aiNotice('最近 40 次问答中没有本篇记录。'); return; }
+        aiConversation = rows;
+        // Never write back to a snapshot another tab may still be extending.
+        resetAiConversationSession();
+        aiMessagesElement.replaceChildren();
+        for (const row of rows) appendAIMessage(row.question || row.content, row.role === 'user' ? 'user' : 'ai');
+        aiNotice('已恢复本篇问答，可接着提问。');
+    } catch {
+        if (current() && manual) aiNotice('未能确认本篇记录，请核对登录和网络。');
+    }
+}
+async function recheckAiHistory() {
+    if (!aiHistoryPaused || document.hidden) return;
+    const version = aiHistoryVersion;
+    const scope = aiConversation[0]?.captureScope || aiDraftScope;
+    try {
+        await window.BdfzLearningRecords.prepare();
+        const owner = await aiOwner(scope);
+        if (version !== aiHistoryVersion || document.hidden) return;
+        if (!owner) { clearAiHistory(); return; }
+        maskAiHistory(false);
+    } catch {
+        if (version === aiHistoryVersion) aiNotice('问答已隐藏，联网后重新核对登录。');
+    }
+}
+async function syncAiConversation(reason = 'update') {
     if (!aiConversation.length) return;
-    const scope = window.BdfzLearningRecords?.scope;
+    const scope = aiConversation[0].captureScope;
     if (!scope || aiConversation.some(message => message.captureScope !== scope)) return;
+    const version = aiHistoryVersion;
+    const owner = await aiOwner(scope);
+    if (version !== aiHistoryVersion) return;
+    if (!owner) { clearAiHistory(); return; }
     if (!aiConversationSessionKey) resetAiConversationSession();
-    return window.BdfzIdentity?.recordConversation?.({
-        siteKey: PROGRESS_SITE_KEY,
-        sessionKey: aiConversationSessionKey,
+    const body = {
+        expectedOwner: owner, siteKey: PROGRESS_SITE_KEY, recordKind: 'conversation',
+        sessionKey: aiConversationSessionKey, recordKey: aiConversationSessionKey,
         title: (currentPoemObject?.title || '高考默写').slice(0, 80),
-        summary: aiConversation[aiConversation.length - 1]?.content?.slice(0, 120) || '默写对话',
+        summary: aiConversation.at(-1).content.slice(0, 120),
         sourceUrl: window.location.href,
-        messages: aiConversation.map((message, index) => ({
-            id: message.id || String(index + 1),
-            createdAt: message.createdAt,
-            role: message.role,
-            content: message.content,
-        })),
-        meta: {
-            reason,
-            poemOrder: currentPoemObject?.order || '',
-        },
-    }).catch(() => {});
+        messages: aiConversation.map(({id, createdAt, role, content}, index) =>
+            ({id:id || String(index + 1), createdAt, role, content})),
+        meta: { reason, poemOrder: currentPoemObject.order,
+            mfText: aiConversation.map(({content, question}) => ({content, question})) },
+    };
+    const result = await window.BdfzIdentity.api('/api/data-records',
+        {method:'PUT', body, signal:AbortSignal.timeout(12000)});
+    if (version !== aiHistoryVersion) return;
+    const saved = result.record?.payload?.meta?.mfText;
+    if (!result.ok || result.record?.recordKey !== body.recordKey ||
+        JSON.stringify(saved) !== JSON.stringify(body.meta.mfText)) throw Error('save unconfirmed');
+    aiNotice('本篇问答已保存。');
 }
 
 function pushAiConversation(role, content, operation = {}) {
@@ -187,8 +292,7 @@ function showWelcomeScreen() {
     currentSelection = '';
     document.querySelectorAll('button.nav-button').forEach((item) => item.classList.remove('active-poem'));
     updateImmersiveSequenceNavigation(null);
-    aiConversation = [];
-    resetAiConversationSession();
+    clearAiHistory(true);
 }
 
 async function selectPoem(poem) {
@@ -814,10 +918,9 @@ function displayPoemContent(poem) {
     poemDisplayArea.style.display = 'block';
     if (readingScrollElement) readingScrollElement.scrollTop = 0;
     currentPoemObject = poem;
-    aiMessagesElement?.replaceChildren();
     updateImmersiveSequenceNavigation(poem);
-    aiConversation = [];
-    resetAiConversationSession();
+    clearAiHistory(true);
+    if (aiInterface?.classList.contains('visible')) void restoreAiHistory();
 }
 
 function setupAnswerToggleListener() {
@@ -929,6 +1032,7 @@ function setupAIChatInterface() {
 
     openAiBtn.addEventListener('click', () => {
         aiInterface.style.display = 'flex';
+        void restoreAiHistory();
         requestAnimationFrame(() => aiInterface.classList.add('visible'));
         aiInputElement.focus();
         if (isMobileView) {
@@ -949,11 +1053,20 @@ function setupAIChatInterface() {
     aiSendBtn.addEventListener('click', handleAISend);
     document.getElementById('ai-reset-btn').onclick = () => {
         if (aiSendBtn.disabled) return;
-        aiConversation = [];
-        resetAiConversationSession();
-        aiMessagesElement.replaceChildren();
-        currentSelection = '';
+        clearAiHistory(false, false);
     };
+    document.getElementById('ai-restore-btn').onclick = () => restoreAiHistory(true);
+    aiInputElement.addEventListener('input', () => {
+        aiDraftScope = aiInputElement.value ? window.BdfzLearningRecords?.scope || null : null;
+    });
+    const hide = () => {
+        if (aiConversation[0]?.captureScope || aiDraftScope) maskAiHistory(true);
+    };
+    window.addEventListener('blur', hide);
+    window.addEventListener('focus', recheckAiHistory);
+    window.addEventListener('online', recheckAiHistory);
+    window.addEventListener('pagehide', () => clearAiHistory(true));
+    document.addEventListener('visibilitychange', () => document.hidden ? hide() : recheckAiHistory());
     aiInputElement.addEventListener('keypress', (event) => {
         if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
@@ -963,7 +1076,8 @@ function setupAIChatInterface() {
 }
 
 async function handleAISend() {
-    if (aiSendBtn.disabled) return;
+    if (aiSendBtn.disabled || aiHistoryPaused) return;
+    const originalDraft = aiInputElement.value;
     let userQuery = aiInputElement.value;
     const selectionToSend = currentSelection;
     if (!userQuery.trim() && !selectionToSend) return;
@@ -971,7 +1085,7 @@ async function handleAISend() {
     if (!userQuery.trim()) userQuery = `解释一下这段文字：“${selectionToSend}”`;
     const poem = currentPoemObject;
     const scope = window.BdfzLearningRecords?.scope || null;
-    if (aiConversation.some(item => item.captureScope !== scope)) {
+    if ((aiDraftScope && scope !== aiDraftScope) || aiConversation.some(item => item.captureScope !== scope)) {
         appendAIMessage('学习账号已改变，请开启新对话。', 'system error'); return;
     }
     const history = [];
@@ -986,14 +1100,22 @@ async function handleAISend() {
     let capture;
     try { capture = window.MfLearningChat.capture(payload, aiConversationSessionKey); }
     catch (_) { appendAIMessage('学习记录尚未准备好，请稍后重试。', 'system error'); return; }
+    const version = ++aiHistoryVersion;
+    aiDraftScope = scope;
+    aiHistoryAuto = false;
     aiSendBtn.disabled = true;
     appendAIMessage(userQuery, 'user');
     if (selectionToSend) appendAIMessage(`(针对选中文字: “${selectionToSend}”)`, 'system info');
     const thinking = appendAIMessage('窺視者思考中...（回答较长时可能要等半分钟以上）', 'ai-thinking');
     try {
-        const result = await window.MfLearningChat.send(capture, callAIWorker);
-        if (!result.visible || currentPoemObject !== poem) return;
-        aiInputElement.value = ''; currentSelection = '';
+        const result = await window.MfLearningChat.send(capture, async data => {
+            if (scope && !(await aiOwner(scope))) throw Error('account changed');
+            if (version !== aiHistoryVersion || aiHistoryPaused || !capture.current()) throw Error('context changed');
+            return callAIWorker(data);
+        });
+        if (!result.visible || version !== aiHistoryVersion || currentPoemObject !== poem) return;
+        if (result.text && aiInputElement.value === originalDraft) aiInputElement.value = '';
+        if (result.text && currentSelection === selectionToSend) currentSelection = '';
         aiInputElement.style.height = 'auto'; aiInputElement.dispatchEvent(new Event('input'));
         if (result.text) {
             appendAIMessage(result.text, 'ai');
@@ -1002,10 +1124,15 @@ async function handleAISend() {
             aiConversation.at(-1).question = selectionToSend ? '选文：' + selectionToSend + '\n提问：' + userQuery : userQuery;
             pushAiConversation('assistant', result.text, result.reply);
             // Both messages share a record key. A slower question-only write could erase the reply.
-            await syncAiConversation('assistant-message');
+            try { await syncAiConversation('assistant-message'); }
+            catch (error) {
+                if (version !== aiHistoryVersion) return;
+                if ([401, 403, 409].includes(error.status)) clearAiHistory();
+                aiNotice('本篇问答保存未确认。请保留本页，不会自动重发。');
+            }
         } else appendAIMessage(result.error, 'system error');
     } catch (_) {
-        if (capture.current() && currentPoemObject === poem) appendAIMessage('记录尚未保存完整，请使用「重试保存」。不会自动重新调用模型。', 'system error');
+        if (version === aiHistoryVersion && capture.current() && currentPoemObject === poem) appendAIMessage('记录尚未保存完整，请使用「重试保存」。不会自动重新调用模型。', 'system error');
     } finally {
         thinking?.remove(); aiSendBtn.disabled = false;
         if (capture.current()) aiInputElement.focus();
@@ -1040,7 +1167,8 @@ function appendAIMessage(message, senderClass) {
         .split(/\s+/)
         .filter(Boolean);
     messageDiv.classList.add('message', ...classNames);
-    messageDiv.innerHTML = String(message || '').replace(/\n/g, '<br>');
+    messageDiv.style.whiteSpace = 'pre-wrap';
+    messageDiv.textContent = String(message || '');
     aiMessagesElement.appendChild(messageDiv);
     aiMessagesElement.scrollTop = aiMessagesElement.scrollHeight;
     return messageDiv;
@@ -1058,7 +1186,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     setupAIChatInterface();
     setupTextSelectionListener();
     setupTextareaAutosize();
-    window.addEventListener('bdfz:session-invalidated', () => { aiConversation = []; resetAiConversationSession(); aiMessagesElement?.replaceChildren(); if (aiInputElement) aiInputElement.value = ''; currentSelection = ''; });
+    window.addEventListener('bdfz:session-invalidated', () => clearAiHistory(true));
     window.addEventListener('resize', handleResize);
     window.addEventListener('focus', () => {
         if (poemsData.length) void hydrateRemoteAchievements();

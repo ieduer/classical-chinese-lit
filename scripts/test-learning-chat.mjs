@@ -43,14 +43,21 @@ test('publish one complete conversation per turn and finish the save before acce
  const slow=new Promise(resolve=>{release=resolve});
  const ctx=vm.createContext({
   window:{location:{href:'about:blank'},BdfzLearningRecords:{scope:'synthetic'},
-   BdfzIdentity:{recordConversation:async data=>{snapshots.push(data);await slow}},
+   BdfzIdentity:{api:async (url,opts)=>{
+    if (url==='/api/session') return {authenticated:true,user:{slug:'one'}};
+    if (url==='/api/learning-operations?context=1') return {scope:'synthetic'};
+    assert.equal(url,'/api/data-records');
+    assert.equal(opts.body.expectedOwner,'one');
+    snapshots.push(opts.body);await slow;
+    return {ok:true,record:{recordKey:opts.body.recordKey,payload:{meta:opts.body.meta}}};
+   }},
    MfLearningChat:{
     capture(p){requests.push(p);return {current:()=>true,answer:{operationId:'q'+requests.length}}},
     async send(){return {visible:true,text:'reply'+requests.length,reply:{operationId:'a'+requests.length}}}
    }},
   aiConversation:[],currentPoemObject:{title:'test',order:1},aiConversationSessionKey:'demo-chat',
   aiSendBtn:btn,aiInputElement:input,PROGRESS_SITE_KEY:'mf',currentSelection:'line',
-  Event,appendAIMessage(){return {remove(){}}},callAIWorker(){throw Error('no external calls')}
+  AbortSignal,document:{getElementById(){return null}},Event,appendAIMessage(){return {remove(){}}},callAIWorker(){throw Error('no external calls')}
  });
  vm.runInContext(extract('function resetAiConversationSession(', 'function poemItemKey(')
   +extract('async function handleAISend()', 'async function callAIWorker('),ctx);
@@ -73,4 +80,59 @@ test('publish one complete conversation per turn and finish the save before acce
  ctx.window.BdfzLearningRecords.scope='other';
  input.value='third';await ctx.handleAISend();
  assert.equal(requests.length,2);
+});
+
+function panel() {
+ const js=fs.readFileSync(new URL('../js/script.js',import.meta.url),'utf8');
+ const state={owner:'A',calls:[],rows:[],shown:[]};
+ const scope={scope:'A',prepare:async()=>{}};
+ const record=(order=1)=>({siteKey:'mf',title:'篇目',recordKind:'conversation',sessionKey:'previous',
+  payload:{meta:{poemOrder:order},messages:[{role:'user',id:'u',content:'一问'},{role:'assistant',id:'a',content:'一答'}]}});
+ state.rows.push(record(2),record());
+ const ctx=vm.createContext({
+  AbortSignal,document:{getElementById:()=>({})},aiInputElement:{value:'',style:{}},aiMessagesElement:{style:{},replaceChildren(){state.shown=[]}},
+  currentSelection:'',aiConversation:[],currentPoemObject:{order:1,title:'篇目'},PROGRESS_SITE_KEY:'mf',
+  aiConversationSessionKey:'local',aiSendBtn:{disabled:false},appendAIMessage:text=>state.shown.push(text),
+  window:{BdfzLearningRecords:scope,BdfzIdentity:{createSessionKey:()=>'branch',api:async (path,opts)=>{
+   state.calls.push([path,opts?.method||'GET']);
+   if(path==='/api/session')return {authenticated:true,user:{slug:state.owner}};
+   if(path.includes('context=1'))return {scope:state.owner};
+   if(state.beforeRead)await state.beforeRead();
+   return {records:state.rows};
+  }}}
+ });
+ vm.runInContext(js.slice(js.indexOf('function resetAiConversationSession('),js.indexOf('function poemItemKey(')),ctx);
+ return {state,ctx};
+}
+test('reopen and sign in again restores complete pairs for one poem without mutating the source record',async()=>{
+ const {ctx,state}=panel();
+ state.rows[1].payload.meta.mfText=[{content:'一问',question:'选文：原句\n提问：一问'},{content:'一答'}];
+ await ctx.restoreAiHistory();
+ assert.deepEqual(state.shown,['选文：原句\n提问：一问','一答']);
+ assert.equal(ctx.aiConversation[0].content,'一问');
+ assert.equal(ctx.aiConversationSessionKey,'branch');
+ assert.ok(state.calls.every(([,m])=>m==='GET'));
+ ctx.clearAiHistory();
+ await ctx.restoreAiHistory();
+ assert.equal(state.shown.length,0);
+ await ctx.restoreAiHistory(true);
+ assert.equal(state.shown.length,2);
+ ctx.maskAiHistory(true);
+ state.owner='B';
+ await ctx.recheckAiHistory();
+ assert.equal(state.shown.length,0);
+ assert.equal(ctx.aiConversation.length,0);
+});
+test('MF late history never overwrites a draft, another profile, another poem or a new chat',async()=>{
+ for (const change of [
+  (ctx,state)=>{ state.owner='B'; }, ctx=>{ctx.aiInputElement.value='新草稿';},
+  ctx=>{ctx.currentPoemObject={order:2,title:'篇目'};}, ctx=>ctx.clearAiHistory(),
+  (ctx,state)=>{state.rows[1].payload.messages.pop();},
+ ]) {
+  const {ctx,state}=panel();
+  state.beforeRead=()=>change(ctx,state);
+  await ctx.restoreAiHistory();
+  assert.equal(state.shown.length,0);
+  assert.equal(ctx.aiConversation.length,0);
+ }
 });
