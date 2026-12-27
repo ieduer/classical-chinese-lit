@@ -377,12 +377,8 @@ function getSummarySyncText() {
         if ([...achievementState.values()].some((record) => record.synced === false)) {
             return '部分阅读记录仍保存在本机；重新打开本页或再次点选篇目可重试同步。';
         }
-        return '已同步到统一用户中心，登录后可在 my.bdfz.net 查看进度。';
     }
-    if (remoteProgressChecked) {
-        return '当前仅保存在本机浏览器；登录统一中心后会自动继续同步。';
-    }
-    return '正在检查是否可同步到统一用户中心。';
+    return '';
 }
 
 function renderAchievementSummaries() {
@@ -397,10 +393,11 @@ function renderAchievementSummaries() {
         const source = groups[key] || [];
         const completed = source.filter((poem) => isPoemAchieved(poem)).length;
         const label = key === 'wenyanwen' ? '文言文' : key === 'shiciqu' ? '诗词曲' : '全站';
+        const syncText = getSummarySyncText();
         element.innerHTML = `
             <strong>${label}已閱讀 ${completed} / ${source.length}</strong>
             <span>點擊篇目閱讀即自動標記。</span>
-            <span class="sync-state">${getSummarySyncText()}</span>
+            ${syncText ? `<span class="sync-state">${syncText}</span>` : ''}
         `;
     });
 }
@@ -1152,11 +1149,67 @@ async function callAIWorker(payload) {
 }
 
 function setupLearningRecords() {
-    const s = window.BdfzLearningRecords, status = document.getElementById('learning-record-status');
-    if (!s) return;
-    s.onState(state => { if (status) status.textContent = state.status === 'synced' ? '学习记录已同步' : state.status === 'saved_locally' ? '学习记录已保存在此设备' : state.status === 'unattributed' ? '未确认登录，记录仅留在此设备' : '学习记录待同步'; });
-    void s.prepare().catch(() => {});
-    document.getElementById('learning-record-retry')?.addEventListener('click', () => { void window.MfLearningChat.retryStorage().catch(() => { if (status) status.textContent = '保存尚未完成，请保留此页面后重试'; }); });
+    const s = window.BdfzLearningRecords, chat = window.MfLearningChat;
+    const status = document.getElementById('learning-record-status');
+    const retry = document.getElementById('learning-record-retry');
+    if (!s || !chat || !status || !retry) return;
+    let version = 0, busy = false, recorder = null;
+
+    function show(message = '', actionable = false) {
+        status.textContent = message;
+        status.hidden = !message;
+        retry.hidden = !actionable;
+        retry.disabled = busy || !actionable;
+    }
+
+    async function refresh() {
+        const ticket = ++version, scope = s.scope || null;
+        if (chat.failedFor(scope)) return show('保存尚未完成，请保留此页面后重试', true);
+        if (!scope) return show();
+        try {
+            const [inbox, queue] = await Promise.all([
+                s.pending(), recorder?.scope === scope ? recorder.pending() : []
+            ]);
+            if (version !== ticket || scope !== s.scope) return;
+            if (inbox.some(row => row.scope === scope) ||
+                queue.some(row => row.state !== 'review' && row.lastErrorCode)) {
+                show('部分学习记录未能保存，请重试', true);
+            } else if (queue.some(row => row.state === 'review')) {
+                show('部分记录需要核对，请联系老师。');
+            } else show();
+        } catch {
+            // Keep an existing failure actionable if readback itself failed.
+            if (ticket === version && !retry.hidden) retry.disabled = busy;
+        }
+    }
+
+    function prepare() {
+        recorder = null;
+        ++version;
+        show();
+        void s.prepare().then(current => {
+            if (current.scope === s.scope) recorder = current;
+        }).catch(() => {}).finally(refresh);
+    }
+    chat.onStorageFailure(refresh);
+    s.onState(state => {
+        if (['needs_attention', 'pending', 'saved', 'synced', 'storage_error'].includes(state.status)) void refresh();
+    });
+    window.addEventListener('bdfz:session-invalidated', () => { ++version; recorder = null; show(); });
+    window.addEventListener('focus', prepare);
+    window.addEventListener('online', prepare);
+    window.addEventListener('pageshow', event => { if (event.persisted) prepare(); });
+    retry.addEventListener('click', async () => {
+        if (busy || retry.disabled || retry.hidden) return;
+        busy = retry.disabled = true;
+        try { await chat.retryStorage(); }
+        catch { /* Recheck both queues after the last attempted save settles. */ }
+        finally {
+            busy = false;
+            await refresh();
+        }
+    });
+    prepare();
 }
 
 function appendAIMessage(message, senderClass) {

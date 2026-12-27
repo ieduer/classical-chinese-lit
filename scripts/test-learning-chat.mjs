@@ -136,3 +136,45 @@ test('MF late history never overwrites a draft, another profile, another poem or
   assert.equal(ctx.aiConversation.length,0);
  }
 });
+
+test('a storage failure stays with the original scope across account changes', async () => {
+ const f=fixture({fail:async()=>{throw Error('disk');}});
+ const c=f.api.capture(payload(),'s');
+ await assert.rejects(f.api.send(c,()=>assert.fail()));
+ assert.ok(f.api.failedFor('synthetic-owner-a'));
+ f.service.scope='other';
+ assert.equal(f.api.failedFor('other'),false);
+ await f.api.retryStorage();
+ assert.equal(f.api.pendingCount(),1);
+});
+
+test('B can ask independently while A keeps the failed operation for a manual save', async () => {
+ const f = fixture({fail: async op => {
+  if (op.operationId === 'op-1' && broken) throw Error('disk');
+ }});
+ let broken = true, calls = 0;
+ const request = async () => { calls++; return {reply:'fixture'}; };
+ const a = f.api.capture(payload(), 'first');
+ const initial = f.api.send(a, request);
+ assert.throws(() => f.api.capture(payload(), 'in-flight'));
+ await assert.rejects(initial);
+ assert.equal(calls, 0);
+ broken = false;
+ for (const scope of [null, 'b']) {
+  f.events['bdfz:session-invalidated']();
+  f.service.scope = scope;
+  await f.api.retryStorage();
+  assert.equal(f.records.length, 0);
+ }
+ await f.api.send(f.api.capture(payload(), 'second'), request);
+ assert.equal(calls, 1);
+ assert.equal(f.records.length, 3);
+ assert.ok(f.records.every(op => op.operationId !== a.answer.operationId));
+ f.events['bdfz:session-invalidated']();
+ f.service.scope = 'synthetic-owner-a';
+ assert.throws(() => f.api.capture(payload(), 'still pending'));
+ await f.api.retryStorage();
+ assert.deepEqual(f.records[3], structuredClone(a.answer));
+ assert.equal(f.api.pendingCount(), 0);
+ assert.equal(calls, 1);
+});
