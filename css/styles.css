@@ -1679,6 +1679,20 @@ html.is-reading-focus #immersive-sequence-nav:not([hidden]) {
      font-size: 1.5em;
      margin-bottom: 20px;
 }
+#placeholder-text .catalog-retry {
+    min-height: 44px;
+    padding: 8px 18px;
+    color: var(--text-color);
+    border: 1px solid currentColor;
+    border-radius: 8px;
+}
+#placeholder-text .catalog-retry:not(:disabled):hover,
+#placeholder-text .catalog-retry:focus-visible {
+    background: var(--button-hover-bg);
+}
+#placeholder-text .catalog-retry:disabled {
+    cursor: progress;
+}
 #placeholder-text .exam-marker-example {
     font-size: 0.9em;
 }
@@ -2200,7 +2214,7 @@ body.dark-mode .ai-input-area textarea:focus {
     #mobile-poem-list .nav-button.has-questions-color-6 { background-color: var(--ghibli-color-6); }
     
     #mobile-poem-list .nav-button.no-questions {
-        color: var(--no-question-color);
+        color: #801e19;
         font-weight: bold;
     }
     #mobile-poem-list .nav-button.active-poem {
@@ -2216,6 +2230,22 @@ body.dark-mode .ai-input-area textarea:focus {
     }
     body.dark-mode #mobile-poem-list .nav-button.has-questions.active-poem {
          box-shadow: inset 0 0 0 3px rgba(0, 0, 0, 0.4);
+    }
+
+    #mobile-nav-overlay .nav-achievement-summary {
+        color: #463e36;
+    }
+    body.dark-mode #mobile-nav-overlay .nav-achievement-summary {
+        color: #efe7dc;
+    }
+    #mobile-nav-overlay .nav-achievement-summary strong {
+        color: inherit;
+    }
+    body.dark-mode #mobile-poem-list .nav-button.no-questions:not(.active-poem) {
+        color: #ffcbc4;
+    }
+    #mobile-nav-overlay #mobile-poem-list .nav-button.active-poem {
+        color: #0f160c;
     }
 
     .mobile-nav-content .nav-achievement-summary {

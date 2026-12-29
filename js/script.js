@@ -644,12 +644,15 @@ async function markPoemAsRead(poem) {
     }
 }
 
-async function loadPoems() {
+async function loadPoems(welcome = null) {
+    let catalogueReady = false;
     try {
         const response = await fetch('data/poems.ad0aad72.json');
         if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
         poemsData = await response.json();
         poemsData.sort((a, b) => a.order - b.order);
+        catalogueReady = true;
+        if (welcome) placeholderTextElement.replaceChildren(...welcome);
 
         wenyanwenData = [];
         shiciquData = [];
@@ -683,7 +686,22 @@ async function loadPoems() {
         if (wenyanwenListElement) wenyanwenListElement.innerHTML = errorMsg;
         if (shiciquListElement) shiciquListElement.innerHTML = errorMsg;
         if (mobilePoemList) mobilePoemList.innerHTML = errorMsg;
-        if (placeholderTextElement) placeholderTextElement.innerHTML = '<p>抱歉，無法載入詩文列表。請稍後再試。</p>';
+        if (!placeholderTextElement) return;
+        const originalWelcome = welcome || Array.from(placeholderTextElement.childNodes);
+        placeholderTextElement.innerHTML = '<p>抱歉，無法載入詩文列表。請稍後再試。</p>';
+        if (catalogueReady) return;
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.textContent = '重新加载目录';
+        retry.className = 'catalog-retry';
+        retry.addEventListener('click', () => {
+            if (!retry.isConnected) return;
+            retry.disabled = true;
+            retry.textContent = '正在加载目录…';
+            void loadPoems(originalWelcome);
+        }, { once: true });
+        placeholderTextElement.append(retry);
+        if (welcome) retry.focus();
     }
 }
 
@@ -695,6 +713,22 @@ function setupMobileNavToggle() {
         mobileNavOverlay.setAttribute('aria-hidden', 'false');
         mobileNavClose.focus();
     });
+    mobileNavOverlay.addEventListener('keydown', (event) => {
+        if (!mobileNavOverlay.classList.contains('visible')) return;
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            closeMobileNav();
+        } else if (event.key === 'Tab') {
+            const last = mobileNavOverlay.querySelector('li:last-child button') || mobileNavClose;
+            if (event.shiftKey && event.target === mobileNavClose) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && event.target === last) {
+                event.preventDefault();
+                mobileNavClose.focus();
+            }
+        }
+    });
     mobileNavClose.addEventListener('click', closeMobileNav);
     mobileNavOverlay.addEventListener('click', (event) => {
         if (event.target === mobileNavOverlay) closeMobileNav();
@@ -703,6 +737,8 @@ function setupMobileNavToggle() {
 
 function closeMobileNav() {
     if (!mobileNavOverlay || !mobileMenuToggle) return;
+    const opener = mobileMenuToggle.getClientRects().length ? mobileMenuToggle : readingModeToggleButton;
+    opener?.focus({ preventScroll: true });
     mobileNavOverlay.classList.remove('visible');
     mobileMenuToggle.setAttribute('aria-expanded', 'false');
     mobileNavOverlay.setAttribute('aria-hidden', 'true');
@@ -1016,6 +1052,9 @@ function setupTextareaAutosize() {
 }
 
 function handleResize() {
+    if (mobileNavOverlay?.classList.contains('visible') && !mobileMenuToggle?.getClientRects().length) {
+        closeMobileNav();
+    }
     isMobileView = window.innerWidth <= 800;
     if (aiInterface?.classList.contains('visible') && isMobileView) {
         openAiBtn?.classList.add('hidden');

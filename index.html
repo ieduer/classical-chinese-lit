@@ -15,7 +15,7 @@
             // Keep the default layout when browser storage is unavailable.
         }
     </script>
-    <link rel="stylesheet" href="css/styles.3b2aeebb.css">
+    <link rel="stylesheet" href="css/styles.05003c85.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;700&family=ZCOOL+XiaoWei&display=swap" rel="stylesheet">
@@ -41,7 +41,7 @@
 <body>
     <!-- Rest of the body remains the same -->
     <header>
-        <button id="mobile-menu-toggle" aria-label="Toggle Menu" aria-expanded="false">☰</button>
+        <button id="mobile-menu-toggle" aria-label="打开篇目目录" aria-controls="mobile-nav-overlay" aria-haspopup="dialog" aria-expanded="false">☰</button>
         <button id="reading-mode-toggle" type="button" aria-pressed="false" aria-controls="left-nav right-nav center-content immersive-sequence-nav">
             <span class="reading-mode-icon" aria-hidden="true">⤢</span>
             <span class="reading-mode-label">沉浸阅读</span>
@@ -50,10 +50,10 @@
         <button id="dark-mode-toggle" title="切換模式">🌗</button>
     </header>
 
-    <div id="mobile-nav-overlay" class="mobile-nav" aria-hidden="true">
+    <div id="mobile-nav-overlay" class="mobile-nav" role="dialog" aria-modal="true" aria-labelledby="mobile-nav-title" aria-hidden="true">
         <div class="mobile-nav-content">
-            <button id="mobile-nav-close" aria-label="Close Menu">×</button>
-            <h2>目錄</h2>
+            <button id="mobile-nav-close" aria-label="关闭篇目目录">×</button>
+            <h2 id="mobile-nav-title">篇目目录</h2>
             <ul id="mobile-poem-list">
                 <!-- Mobile list will be populated by JS -->
             </ul>
@@ -147,7 +147,7 @@
     <script src="https://my.bdfz.net/site-auth.js"></script>
     <script src="js/learning-records.99c71962.js" data-site-key="mf" defer></script>
     <script src="js/learning-chat.cf10d6c6.js" defer></script>
-    <script src="js/script.254b0e63.js" defer></script>
+    <script src="js/script.05e98f0a.js" defer></script>
     <script type="text/javascript">
         (function(c,l,a,r,i,t,y){
             c[a]=c[a]||function(){(c[a].q=c[a].q||[]).push(arguments)};
